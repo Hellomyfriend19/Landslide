@@ -13,20 +13,20 @@
 button,select{font:inherit;padding:4px 9px;margin:2px;border-radius:6px;border:1px solid var(--ln);background:var(--bg);color:var(--fg)}
 pre{margin:6px 0 0;font:11.5px ui-monospace,monospace;white-space:pre-wrap}small{opacity:.7}
 </style></head><body><div id="wrap">
-<div><canvas id="cv" width="960" height="540"></canvas><br><small>Left-drag: erase soil &amp; trees. Right-drag (or Shift+drag): orbit. Wheel: zoom. 3D MLS-MPM on CPU (JS).</small></div>
-<div id="side"><div><button id="bR">Reset</button><button id="bP">Pause</button><select id="cm"><option value="4">Material / texture</option><option value="0">Plastic strain</option><option value="1">Damage</option><option value="2">Pore pressure</option><option value="3">Speed</option></select><select id="rm"><option value="0">Mesh + particles</option><option value="1">Mesh only</option><option value="2">Particles only</option></select></div><div id="sl"></div><pre id="st"></pre></div></div>
+<div><canvas id="cv" width="960" height="540"></canvas><br><small>Left-drag: erase soil. Right-drag (or Shift+drag): orbit. Wheel: zoom. 3D MLS-MPM on CPU (JS).</small></div>
+<div id="side"><div><button id="bR">Reset</button><button id="bP">Pause</button><select id="cm"><option value="0">Plastic strain</option><option value="4">Material / texture</option><option value="1">Damage</option><option value="2">Pore pressure</option><option value="3">Speed</option></select></div><div id="sl"></div><pre id="st"></pre></div></div>
 <script>
 "use strict";
 const DX=1.5,NX=32,NY=24,NZ=8,IDX=1/DX,DEG=Math.PI/180,MAXP=24000,W=960,H_=540,POR=.4,RHO=1800;
-const defs=[["slope","Slope angle",15,40,1,40,"°",1],["thick","Soil thickness",3,8,.5,6.5,"m",1],["seed","Seed",1,99,1,7,"",1],["phi","Peak φ",20,42,1,36,"°"],["phiRes","Residual φ",15,40,1,28,"°"],["coh","Cohesion",0,20,.5,3,"kPa"],["tens","Tensile σt",0,10,.5,1,"kPa"],["phib","Basal φb",8,40,1,32,"°"],["E","Young's E",5,60,1,20,"MPa"],["rain","Rain",0,300,5,0,"mm/h"],["hacc","Hydro time ×",100,6000,100,1500,"×"],["K","Conductivity",1,100,1,10,"×1e-5"],["trees","Trees",0,16,1,9,"",1],["ppm","Particles per m",1,2,.1,1.3,"/m",1],["speed","Sim speed",.1,4,.1,1,"×",0],["kr","Root stiffness",0,40,1,8,"kN/m"]];
+const defs=[["slope","Slope angle",15,40,1,40,"°",1],["thick","Soil thickness",3,8,.5,6.5,"m",1],["seed","Seed",1,99,1,7,"",1],["phi","Peak φ",20,42,1,36,"°"],["phiRes","Residual φ",15,40,1,28,"°"],["coh","Cohesion",0,20,.5,3,"kPa"],["tens","Tensile σt",0,10,.5,1,"kPa"],["phib","Basal φb",8,40,1,32,"°"],["E","Young's E",5,60,1,20,"MPa"],["rain","Rain",0,300,5,0,"mm/h"],["hacc","Hydro time ×",100,6000,100,1500,"×"],["K","Conductivity",1,100,1,10,"×1e-5"],["ppm","Particles per m",1,2,.1,1.3,"/m",1],["speed","Sim speed",.1,4,.1,1,"×",0]];
 const P={};defs.forEach(d=>P[d[0]]=d[5]);
 const sl=document.getElementById("sl");
 defs.forEach(d=>{const r=document.createElement("div");r.className="r";r.innerHTML=`<span>${d[1]}${d[7]?"*":""}</span><input type="range" min="${d[2]}" max="${d[3]}" step="${d[4]}" value="${d[5]}"><span>${d[5]} ${d[6]}</span>`;
 const i=r.children[1],o=r.children[2];i.onchange=()=>{if(d[7])init()};i.oninput=()=>{P[d[0]]=+i.value;o.textContent=i.value+" "+d[6]};sl.appendChild(r)});
-sl.insertAdjacentHTML("beforeend","<small>* needs Reset. Roots are breakable tension springs to bedrock anchors.</small>");
-const cv=document.getElementById("cv"),cx=cv.getContext("2d");let paused=false,colorMode=4;
+sl.insertAdjacentHTML("beforeend","<small>* needs Reset. Changes marked * apply when you release the slider.</small>");
+const cv=document.getElementById("cv"),cx=cv.getContext("2d");let paused=false,colorMode=0;
 document.getElementById("bP").onclick=e=>{paused=!paused;e.target.textContent=paused?"Run":"Pause"};
-document.getElementById("bR").onclick=()=>init();document.getElementById("cm").onchange=e=>colorMode=+e.target.value;document.getElementById("rm").onchange=e=>rmode=+e.target.value;
+document.getElementById("bR").onclick=()=>init();document.getElementById("cm").onchange=e=>colorMode=+e.target.value;
 const f=()=>new Float32Array(MAXP);
 const X=f(),Y=f(),Z=f(),VX=f(),VY=f(),VZ=f(),Q=f(),D=f(),U=f(),COH=f(),RL=f(),RT=f(),X0=f(),MT=f(),TN=f(),PSX=f(),PSY=f(),PZ=f();
 const C=new Float32Array(MAXP*9),SG=new Float32Array(MAXP*6),ord=new Uint32Array(MAXP);
@@ -43,10 +43,10 @@ function init(){n=0;simT=0;bonded=false;B={rain:0,runoff:0,out:0};T=P.thick;cons
   if(py>b+.1&&py<b+T&&n<MAXP){const k=n++;X[k]=px;Y[k]=py;Z[k]=pz;X0[k]=px;VX[k]=VY[k]=VZ[k]=0;Q[k]=D[k]=U[k]=0;RL[k]=0;RT[k]=-1;
    COH[k]=P.coh*1000*(1+.25*Math.sin(px*.9+P.seed)*Math.sin(py*1.3+pz*.7));const dp=(b+T-py)*RHO*9.81;MT[k]=b+T-py<.9?0:1;TN[k]=Math.random();if(MT[k]==0)COH[k]*=1.5;
    for(let c=0;c<9;c++)C[k*9+c]=0;SG[k*6]=-.5*dp;SG[k*6+1]=-dp;SG[k*6+2]=-.5*dp;SG[k*6+3]=SG[k*6+4]=SG[k*6+5]=0}}
- nf=0;nTr=0;nFace=0;buildLayers();makeRocks();makeTrees()}
+ nf=0;nTr=0;nFace=0;makeRocks()}
 // rocks: ~14 stiff, strong clusters (c=300 kPa, phi=47) embedded in the soil; they fracture via plastic strain / tension damage
 function makeRocks(){for(let k=0;k<14;k++){const c=(Math.random()*n)|0;if(MT[c]!=1)continue;const rad=.9+Math.random()*.8,qx=X[c],qy=Y[c],qz=Z[c];
- for(let p=0;p<n;p++)if(MT[p]==1&&(X[p]-qx)**2+(Y[p]-qy)**2+(Z[p]-qz)**2<rad*rad){MT[p]=2;COH[p]=3e5}addRock(qx,qy,qz,rad)}}
+ for(let p=0;p<n;p++)if(MT[p]==1&&(X[p]-qx)**2+(Y[p]-qy)**2+(Z[p]-qz)**2<rad*rad){MT[p]=2;COH[p]=3e5}}}
 // ---------- hydrology: 2D Dupuit/Boussinesq groundwater, Green-Ampt-lite infiltration ----------
 function hydro(dtH){const K=P.K*1e-5,R=P.rain/3.6e6,A=DX*DX;let ns=Math.min(60,Math.max(1,Math.ceil(dtH*K*T*4/(POR*DX*DX))));const h=dtH/ns;
  for(let s=0;s<ns;s++){for(let i=2;i<NX-2;i++)for(let k=1;k<NZ-1;k++){const id=i*NZ+k,hc=BC[id]+H[id],inf=H[id]>=T?0:Math.min(R,K*5);B.rain+=R*A*h;B.runoff+=(R-inf)*A*h;let dH=inf*h/POR;
@@ -70,7 +70,7 @@ function step(dt,damp){const mu=P.E*1e6/2.6,la=P.E*1e6*.3/(1.3*.4),g=9.81,m=RHO*
    if(i<3||i>NX-3||j<2){vx=vy=vz=0}else{if(k<1||k>NZ-2)vz=0;
     if(j*DX<by){if(j*DX<by-2){vx=vy=vz=0}else{const vn_=vx*nx+vy*ny+vz*nz;if(vn_<0){const tx=vx-vn_*nx,ty=vy-vn_*ny,tz=vz-vn_*nz,tm=Math.hypot(tx,ty,tz),sc=tm>1e-9?Math.max(0,1-mub*-vn_/tm):0;vx=tx*sc;vy=ty*sc;vz=tz*sc}}}}
    gx[id]=vx;gy[id]=vy;gz[id]=vz}}
- advectTr(dt);const sq3=Math.sqrt(3);
+ const sq3=Math.sqrt(3);
  for(let p=0;p<n;p++){const bx=wts(X[p]*IDX,wx),by=wts(Y[p]*IDX,wy),bz=wts(Z[p]*IDX,wz),fx=X[p]*IDX-bx,fy=Y[p]*IDX-by,fz=Z[p]*IDX-bz,c=p*9,s=p*6;
   let vx=0,vy=0,vz=0;cc.fill(0);
   for(let i=0;i<3;i++)for(let j=0;j<3;j++)for(let k=0;k<3;k++){const w=wx[i]*wy[j]*wz[k],dx=(i-fx)*DX,dy=(j-fy)*DX,dz=(k-fz)*DX,id=((bx+i)*NY+by+j)*NZ+bz+k,a=gx[id],b=gy[id],d=gz[id],q=4*IDX*IDX*w;
@@ -185,10 +185,10 @@ function draw(){setCam();const g=cx.createLinearGradient(0,0,0,H_);g.addColorSto
  for(let i=0;i<=NX;i+=2){let st=false;for(let k=0;k<=NZ;k++){if(proj(i*DX,bedF(i*DX,k*DX),k*DX)){st?cx.lineTo(out[0],out[1]):cx.moveTo(out[0],out[1]);st=true}}}cx.stroke();
  for(let p=0;p<n;p++){if(proj(X[p],Y[p],Z[p])){PSX[p]=out[0];PSY[p]=out[1];PZ[p]=out[2]}else PZ[p]=1e9;ord[p]=p}
  ord.subarray(0,n).sort((a,b)=>PZ[b]-PZ[a]);
- for(let q=0;q<(rmode==1?0:n);q++){const p=ord[q];if(p>=n||PZ[p]>1e8)continue;let t;
+ for(let q=0;q<n;q++){const p=ord[q];if(p>=n||PZ[p]>1e8)continue;let t;
   switch(colorMode){case 0:t=Q[p]/.5;break;case 1:t=D[p];break;case 2:t=U[p]/25000;break;default:t=Math.hypot(VX[p],VY[p],VZ[p])/10}
   const sh=Math.max(0,Math.min(4,Math.floor(4.99*(1-(PZ[p]-cam.R+30)/60))));const mt=MT[p];cx.fillStyle=colorMode==4?PAL[(mt==1&&U[p]>4000?4:mt)*40+((TN[p]*8)|0)*5+sh]:lut[sh*65+Math.max(0,Math.min(64,Math.round(t*64)))];const s=Math.max(1.6,720*.55*SP/PZ[p])*(mt==2?1.5:mt==3?1.15:1);cx.beginPath();cx.arc(PSX[p],PSY[p],s/2,0,6.3);cx.fill()}
- if(rmode<2)drawLayers();if(colorMode==4&&rmode==2){cx.strokeStyle="#7cbf4e";cx.lineWidth=1;cx.beginPath();for(let p=0;p<n;p++)if(MT[p]==0&&PZ[p]<1e8){const l=Math.max(2,720*.5*SP/PZ[p]);cx.moveTo(PSX[p],PSY[p]);cx.lineTo(PSX[p]+cl(-VX[p],3)*2,PSY[p]-l)}cx.stroke()}
+ if(colorMode==4){cx.strokeStyle="#7cbf4e";cx.lineWidth=1;cx.beginPath();for(let p=0;p<n;p++)if(MT[p]==0&&PZ[p]<1e8){const l=Math.max(2,720*.5*SP/PZ[p]);cx.moveTo(PSX[p],PSY[p]);cx.lineTo(PSX[p]+cl(-VX[p],3)*2,PSY[p]-l)}cx.stroke()}
  drawFx();
  // roots + trees
  cx.strokeStyle="#d9b27a55";cx.beginPath();for(let p=0;p<n;p+=2)if(RL[p]>0){const t=trees[RT[p]];if(proj(t.x,t.ay,t.z)){cx.moveTo(out[0],out[1]);if(proj(X[p],Y[p],Z[p]))cx.lineTo(out[0],out[1])}}cx.stroke();
@@ -212,7 +212,7 @@ cv.onpointerup=()=>mode=null;cv.onwheel=e=>{e.preventDefault();cam.R=cl(cam.R*(1
 const st=document.getElementById("st");let fps=60,lastT=performance.now(),fc=0,ms=0;
 function stats(){let ke=0,vm=0,run=0;for(let p=0;p<n;p++){const v2=VX[p]**2+VY[p]**2+VZ[p]**2;ke+=.5*RHO*vol*v2;if(v2>vm)vm=v2;run=Math.max(run,X[p]-X0[p])}
  let stored=0,hm=0;for(let i=0;i<NX*NZ;i++){stored+=POR*H[i]*DX*DX;hm+=H[i]}const err=B.rain>0?(B.rain-B.runoff-B.out-stored)/B.rain*100:0;
- st.textContent=`Backend: CPU (JS) 3D MLS-MPM  [WebGPU: future]\nFPS ${fps.toFixed(0)}  frame ${ms.toFixed(0)} ms  dt ${dtShow.toExponential(2)} s\nParticles ${n}  trees ${trees.filter(t=>!t.free&&!t.dead).length}/${trees.filter(t=>!t.dead).length}  t ${simT.toFixed(1)} s ${simT<1.5?"(settling)":""}\nKE ${ke.toExponential(2)} J  vmax ${Math.sqrt(vm).toFixed(2)} m/s  max runout ${run.toFixed(1)} m\nMean water column ${(hm/(NX*NZ)).toFixed(2)} m\nWater (m³): rain ${B.rain.toFixed(0)} runoff ${B.runoff.toFixed(0)} out ${B.out.toFixed(0)} stored ${stored.toFixed(0)} err ${err.toFixed(2)}%`}
+ st.textContent=`Backend: CPU (JS) 3D MLS-MPM  [WebGPU: future]\nFPS ${fps.toFixed(0)}  frame ${ms.toFixed(0)} ms  dt ${dtShow.toExponential(2)} s\nParticles ${n}  t ${simT.toFixed(1)} s ${simT<1.5?"(settling)":""}\nKE ${ke.toExponential(2)} J  vmax ${Math.sqrt(vm).toFixed(2)} m/s  max runout ${run.toFixed(1)} m\nMean water column ${(hm/(NX*NZ)).toFixed(2)} m\nWater (m³): rain ${B.rain.toFixed(0)} runoff ${B.runoff.toFixed(0)} out ${B.out.toFixed(0)} stored ${stored.toFixed(0)} err ${err.toFixed(2)}%`}
 function frame(){const t0=performance.now();
  if(!paused){let tot=0;const c=Math.sqrt((P.E*1e6*1.35/(1.3*.4)*.7+P.E*1e6/2.6*1.33)/RHO);
   acc+=P.speed*3;const nsub=Math.floor(acc);acc-=nsub;for(let s=0;s<nsub;s++){let vm=0;for(let p=0;p<n;p+=9)vm=Math.max(vm,Math.hypot(VX[p],VY[p],VZ[p]));const dt=Math.min(.004,.2*DX/(c+vm));dtShow=dt;step(dt,simT<1.5?8:0);simT+=dt;tot+=dt}
